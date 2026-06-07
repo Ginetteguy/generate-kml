@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Générateur de cercle KML</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 480px; margin: 40px auto; padding: 0 16px; }
+  h1 { font-size: 1.4rem; }
+  label { display: block; margin: 14px 0 4px; font-weight: 600; }
+  input { width: 100%; padding: 8px; font-size: 1rem; box-sizing: border-box; }
+  button { margin-top: 12px; width: 100%; padding: 12px; font-size: 1rem;
+           background: #1a73e8; color: #fff; border: 0; border-radius: 6px; cursor: pointer; }
+  button:hover { background: #1666c1; }
+  button.secondaire { background: #fff; color: #1a73e8; border: 1px solid #1a73e8; }
+  button.secondaire:hover { background: #f0f5ff; }
+  .hint { color: #666; font-size: .85rem; margin-top: 4px; }
+  #map { height: 320px; margin-top: 20px; border-radius: 6px; }
+</style>
+</head>
+<body>
+  <h1>Générateur de cercle KML</h1>
+  <p class="hint">Crée un fichier .kml (cercle approximé par un polygone) à importer dans Google MyMaps.</p>
+
+  <label>Latitude du centre</label>
+  <input id="lat" type="number" step="any" value="48.8566">
+
+  <label>Longitude du centre</label>
+  <input id="lon" type="number" step="any" value="2.3522">
+
+  <label>Rayon (mètres)</label>
+  <input id="rayon" type="number" step="any" value="1000">
+
+  <label>Nombre de points (lissage)</label>
+  <input id="points" type="number" value="72">
+
+  <div id="map"></div>
+  <p class="hint">Astuce : clique sur la carte pour placer le centre.</p>
+
+  <button onclick="generer()">Télécharger le KML</button>
+  <button class="secondaire" onclick="window.open('https://www.google.com/maps/d/', '_blank')">Ouvrir Google MyMaps</button>
+  <p class="hint">Dans MyMaps : crée/ouvre une carte → <b>Importer</b> → choisis le fichier cercle.kml téléchargé.</p>
+
+<script>
+// --- Calcul des points du cercle (partagé carte + KML) ---
+function pointsCercle() {
+  const lat    = parseFloat(document.getElementById('lat').value);
+  const lon    = parseFloat(document.getElementById('lon').value);
+  const rayon  = parseFloat(document.getElementById('rayon').value);
+  const points = parseInt(document.getElementById('points').value) || 72;
+  if ([lat, lon, rayon].some(isNaN)) return null;
+
+  const R = 6378137.0; // rayon de la Terre en m
+  const coords = [];
+  for (let i = 0; i <= points; i++) {
+    const angle = i * 2 * Math.PI / points;
+    const dLat = (rayon * Math.cos(angle)) / R * 180 / Math.PI;
+    const dLon = (rayon * Math.sin(angle)) / (R * Math.cos(lat * Math.PI / 180)) * 180 / Math.PI;
+    coords.push([lat + dLat, lon + dLon]); // [lat, lon] pour Leaflet
+  }
+  return { lat, lon, rayon, coords };
+}
+
+// --- Carte Leaflet ---
+const map = L.map('map').setView([48.8566, 2.3522], 12);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19, attribution: '© OpenStreetMap'
+}).addTo(map);
+
+let polygone = null;
+let marqueur = null;
+
+function majCarte(recadrer) {
+  const c = pointsCercle();
+  if (!c) return;
+
+  if (polygone) map.removeLayer(polygone);
+  if (marqueur) map.removeLayer(marqueur);
+
+  polygone = L.polygon(c.coords, { color: '#1a73e8', weight: 2, fillOpacity: 0.15 }).addTo(map);
+  marqueur = L.marker([c.lat, c.lon]).addTo(map);
+
+  if (recadrer) map.fitBounds(polygone.getBounds(), { padding: [20, 20] });
+}
+
+// Redessine en direct pendant la saisie (sans recadrer)
+['lat', 'lon', 'rayon', 'points'].forEach(id =>
+  document.getElementById(id).addEventListener('input', () => majCarte(false))
+);
+// Recadre la carte une fois la saisie du champ terminée
+['lat', 'lon', 'rayon', 'points'].forEach(id =>
+  document.getElementById(id).addEventListener('change', () => majCarte(true))
+);
+
+// Clic sur la carte = place le centre
+map.on('click', e => {
+  document.getElementById('lat').value = e.latlng.lat.toFixed(6);
+  document.getElementById('lon').value = e.latlng.lng.toFixed(6);
+  majCarte(false);
+});
+
+majCarte(true); // aperçu initial
+
+// --- Génération du fichier KML ---
+function generer() {
+  const c = pointsCercle();
+  if (!c) { alert("Vérifie la latitude, la longitude et le rayon."); return; }
+
+  const coordsKml = c.coords.map(p => `${p[1]},${p[0]},0`).join(" "); // lon,lat pour KML
+
+  const kml =
+`<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Placemark>
+    <name>Cercle ${c.rayon} m</name>
+    <Polygon>
+      <outerBoundaryIs><LinearRing>
+        <coordinates>${coordsKml}</coordinates>
+      </LinearRing></outerBoundaryIs>
+    </Polygon>
+  </Placemark>
+</kml>`;
+
+  const blob = new Blob([kml], { type: "application/vnd.google-earth.kml+xml" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "cercle.kml";
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+</script>
+</body>
+</html>
